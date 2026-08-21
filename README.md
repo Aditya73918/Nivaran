@@ -183,17 +183,10 @@ export GEMINI_API_KEY=your_key_here
 
 ### 5. Add textbook PDFs and build the index
 
-**Option A — scaffold the folders first (optional, handy for many boards/subjects):**
-```bash
-python scripts/scaffold_folders.py
-```
-Edit the `STRUCTURE` dict at the top of that script to list the boards/grades/
-subjects you plan to cover, then run it once to create all the empty folders
-in one go, instead of `mkdir`-ing each one by hand.
 
-**Option B — bulk-download PDFs directly into the right folders:**
+**Option A — bulk-download PDFs directly into the right folders:**
 ```bash
-python scripts/bulk_download_pdfs.py
+python scripts/bulk_download.py
 ```
 Edit the `DOWNLOAD_LIST` at the top of that script with direct PDF URLs
 (right-click a "PDF" link on ncert.nic.in → "Copy link address") paired with
@@ -202,7 +195,7 @@ skipping anything already downloaded. This doesn't auto-discover URLs (NCERT's
 internal file codes change across sessions), so you supply the links yourself,
 even 20-30 at a time pasted from the site.
 
-**Option C — just drop PDFs in manually** under
+**Option B — just drop PDFs in manually** under
 `data/raw_pdfs/<Board>/<Grade>/<Subject>/`, however you obtained them.
 
 Then, whichever option you used, build (or rebuild) the vector index:
