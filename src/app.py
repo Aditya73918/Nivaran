@@ -2,8 +2,9 @@
 Streamlit demo app.
 
 Two views, switched via sidebar radio:
-  - Student view: ask a doubt, get a grounded answer, say "still confused"
-    to get a simpler re-explanation, get practice questions on flagged gaps.
+  - Student view: pick board/grade/subject, ask a doubt, get a grounded
+    answer, say "still confused" for a simpler re-explanation, flag
+    questions for review, get practice questions on flagged items/gaps.
   - Teacher view: dashboard of which students need attention on which topics.
 
 Run:  streamlit run src/app.py
@@ -19,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import streamlit as st
 
-from src import config
 from src.doubt_agent import answer_doubt
 from src.gap_tracker import (
     compute_gaps_for_student,
@@ -31,32 +31,59 @@ from src.gap_tracker import (
     unflag_question,
 )
 from src.practice_gen import generate_practice
-from src.retriever import list_indexed_sources
+from src.retriever import list_available_filters, list_indexed_sources
 
 st.set_page_config(page_title="Nivaran — Grounded Doubt-Solving Agent", page_icon="📘", layout="wide")
+
+ALL_OPTION = "All"  # sentinel shown in dropdowns to mean "don't filter on this field"
 
 
 def render_sources(sources):
     if not sources:
         return
-    tags = ", ".join(f"{s['chapter']} (p.{s['page']})" for s in sources)
+    tags = ", ".join(
+        f"{s.get('board', '?')} {s.get('grade', '?')} {s.get('subject', '?')} · "
+        f"{s['chapter']} (p.{s['page']})"
+        for s in sources
+    )
     st.caption(f"📖 Sources: {tags}")
 
 
-def render_knowledge_base_panel():
+def render_board_grade_subject_picker():
     """
-    Sidebar panel showing exactly what's been ingested — subject, chapters,
-    and page ranges — so the user knows what they can actually ask about
-    instead of guessing.
+    Sidebar dropdowns for board/grade/subject, populated from whatever is
+    actually indexed (never lets the student pick a combination that has
+    no content). Returns (board, grade, subject) with None for any field
+    left on "All" — retrieval treats None as "search across all values".
     """
-    st.sidebar.markdown(f"**Subject:** {config.SUBJECT_NAME}")
+    filters = list_available_filters()
 
-    sources = list_indexed_sources()
-    if not sources:
+    if not filters["boards"]:
         st.sidebar.warning(
-            "No content indexed yet. Add PDFs to `data/raw_pdfs/` and run "
-            "`python -m src.ingest`."
+            "No content indexed yet. Add PDFs under `data/raw_pdfs/<Board>/<Grade>/"
+            "<Subject>/` and run `python -m src.ingest`."
         )
+        return None, None, None
+
+    board_choice = st.sidebar.selectbox("Board", [ALL_OPTION] + filters["boards"])
+    grade_choice = st.sidebar.selectbox("Grade", [ALL_OPTION] + filters["grades"])
+    subject_choice = st.sidebar.selectbox("Subject", [ALL_OPTION] + filters["subjects"])
+
+    board = None if board_choice == ALL_OPTION else board_choice
+    grade = None if grade_choice == ALL_OPTION else grade_choice
+    subject = None if subject_choice == ALL_OPTION else subject_choice
+    return board, grade, subject
+
+
+def render_knowledge_base_panel(board, grade, subject):
+    """
+    Sidebar panel showing exactly what's indexed for the CURRENT board/grade/
+    subject selection — chapters and page ranges — so the student knows what
+    they can actually ask about instead of guessing.
+    """
+    sources = list_indexed_sources(board=board, grade=grade, subject=subject)
+    if not sources:
+        st.sidebar.info("No chapters indexed for this selection yet.")
         return
 
     with st.sidebar.expander(f"📚 Available chapters ({len(sources)})", expanded=True):
@@ -66,13 +93,18 @@ def render_knowledge_base_panel():
                 if s["page_min"] is not None
                 else "page range unknown"
             )
-            st.write(f"**{s['chapter']}**")
-            st.caption(f"{page_range} · {s['chunk_count']} indexed sections · {s['source_file']}")
+            label = f"{s['board']} · {s['grade']} · {s['subject']} — {s['chapter']}"
+            st.write(f"**{label}**")
+            st.caption(f"{page_range} · {s['chunk_count']} indexed sections")
 
 
-def student_view():
+def student_view(board, grade, subject):
     st.title("📘 Nivaran")
     st.caption("Ask your doubt — grounded answers from your textbook, with citations.")
+
+    if board or grade or subject:
+        scope_label = " / ".join(x for x in [board, grade, subject] if x) or "All content"
+        st.caption(f"🔎 Searching within: **{scope_label}**")
 
     student_id = st.sidebar.text_input("Student name / ID", value="demo_student")
     # Very simple topic tag for the demo — replace with LLM topic classification later.
@@ -92,7 +124,7 @@ def student_view():
     if ask_clicked and question.strip():
         st.session_state.last_question = question
         with st.spinner("Looking through the textbook..."):
-            result = answer_doubt(question, simpler=False)
+            result = answer_doubt(question, simpler=False, board=board, grade=grade, subject=subject)
         st.session_state.last_result = result
         log_interaction(
             student_id=student_id,
@@ -103,7 +135,9 @@ def student_view():
 
     if confused_clicked and st.session_state.last_question:
         with st.spinner("Let me explain that differently..."):
-            result = answer_doubt(st.session_state.last_question, simpler=True)
+            result = answer_doubt(
+                st.session_state.last_question, simpler=True, board=board, grade=grade, subject=subject
+            )
         st.session_state.last_result = result
         log_interaction(
             student_id=student_id,
@@ -148,7 +182,9 @@ def student_view():
                     key=f"flagged_practice_{item['question_id']}",
                 ):
                     with st.spinner("Generating practice questions..."):
-                        practice = generate_practice(item["topic"])
+                        practice = generate_practice(
+                            item["topic"], board=board, grade=grade, subject=subject
+                        )
                     st.markdown(practice["questions_text"])
                     render_sources(practice["sources"])
 
@@ -174,7 +210,9 @@ def student_view():
                     f"Generate practice for '{gap['topic']}'", key=f"practice_{gap['topic']}"
                 ):
                     with st.spinner("Generating practice questions..."):
-                        practice = generate_practice(gap["topic"])
+                        practice = generate_practice(
+                            gap["topic"], board=board, grade=grade, subject=subject
+                        )
                     st.markdown(practice["questions_text"])
                     render_sources(practice["sources"])
 
@@ -215,11 +253,13 @@ def main():
     st.sidebar.title("📘 Nivaran")
     view = st.sidebar.radio("View", ["Student", "Teacher"])
     st.sidebar.divider()
-    render_knowledge_base_panel()
+
+    board, grade, subject = render_board_grade_subject_picker()
+    render_knowledge_base_panel(board, grade, subject)
     st.sidebar.divider()
 
     if view == "Student":
-        student_view()
+        student_view(board, grade, subject)
     else:
         teacher_view()
 

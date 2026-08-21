@@ -1,6 +1,9 @@
 """
 Thin wrapper around Chroma so the rest of the app never touches the vector
 store directly. If you swap vector DBs later, this is the only file that changes.
+
+Supports filtering by board/grade/subject so retrieval stays precise even
+as the knowledge base grows to cover many boards and subjects at once.
 """
 
 import chromadb
@@ -27,10 +30,36 @@ def _get_collection():
     return _collection
 
 
-def retrieve(query: str, top_k: int = None):
+def _build_where_filter(board=None, grade=None, subject=None):
     """
-    Return a list of dicts: [{text, chapter, page, source_file, distance}, ...]
-    sorted by relevance (closest first).
+    Build a Chroma `where` filter from whichever of board/grade/subject are
+    given. Chroma requires the $and wrapper once there's more than one
+    condition; a single condition is passed as-is.
+    """
+    conditions = []
+    if board:
+        conditions.append({"board": board})
+    if grade:
+        conditions.append({"grade": grade})
+    if subject:
+        conditions.append({"subject": subject})
+
+    if not conditions:
+        return None
+    if len(conditions) == 1:
+        return conditions[0]
+    return {"$and": conditions}
+
+
+def retrieve(query: str, top_k: int = None, board=None, grade=None, subject=None):
+    """
+    Return a list of dicts: [{text, board, grade, subject, chapter, page,
+    source_file, distance}, ...] sorted by relevance (closest first).
+
+    Pass board/grade/subject to narrow the search to that slice of the
+    knowledge base — important once the index covers multiple boards and
+    subjects, so a Class 6 Science question can't retrieve a Class 12
+    Physics chunk just because the wording happens to be similar.
     """
     top_k = top_k or config.TOP_K
     embedder = _get_embedder()
@@ -40,11 +69,16 @@ def retrieve(query: str, top_k: int = None):
         return []
 
     query_embedding = embedder.encode([query]).tolist()
+    where_filter = _build_where_filter(board, grade, subject)
 
-    results = collection.query(
-        query_embeddings=query_embedding,
-        n_results=min(top_k, collection.count()),
-    )
+    query_kwargs = {
+        "query_embeddings": query_embedding,
+        "n_results": min(top_k, collection.count()),
+    }
+    if where_filter:
+        query_kwargs["where"] = where_filter
+
+    results = collection.query(**query_kwargs)
 
     hits = []
     docs = results.get("documents", [[]])[0]
@@ -55,6 +89,9 @@ def retrieve(query: str, top_k: int = None):
         hits.append(
             {
                 "text": doc,
+                "board": meta.get("board", "unknown"),
+                "grade": meta.get("grade", "unknown"),
+                "subject": meta.get("subject", "unknown"),
                 "chapter": meta.get("chapter", "unknown"),
                 "page": meta.get("page", "?"),
                 "source_file": meta.get("source_file", "unknown"),
@@ -64,29 +101,41 @@ def retrieve(query: str, top_k: int = None):
     return hits
 
 
-def list_indexed_sources():
+def list_indexed_sources(board=None, grade=None, subject=None):
     """
-    Returns a summary of everything currently in the knowledge base:
-    [{chapter, source_file, chunk_count, page_min, page_max}, ...]
-    sorted by chapter name. Used to show the user what they can actually
-    ask questions about, rather than them having to guess.
+    Returns a summary of what's in the knowledge base, optionally narrowed
+    by board/grade/subject:
+    [{board, grade, subject, chapter, source_file, chunk_count,
+      page_min, page_max}, ...]
+    sorted by board, then grade, then subject, then chapter.
     """
     collection = _get_collection()
     if collection.count() == 0:
         return []
 
-    # Chroma's .get() with no filter returns everything in the collection.
-    all_items = collection.get(include=["metadatas"])
+    where_filter = _build_where_filter(board, grade, subject)
+    get_kwargs = {"include": ["metadatas"]}
+    if where_filter:
+        get_kwargs["where"] = where_filter
+
+    all_items = collection.get(**get_kwargs)
     metadatas = all_items.get("metadatas", [])
 
-    by_chapter = {}
+    by_key = {}
     for meta in metadatas:
+        b = meta.get("board", "unknown")
+        g = meta.get("grade", "unknown")
+        s = meta.get("subject", "unknown")
         chapter = meta.get("chapter", "unknown")
         page = meta.get("page")
         source_file = meta.get("source_file", "unknown")
 
-        if chapter not in by_chapter:
-            by_chapter[chapter] = {
+        key = (b, g, s, chapter)
+        if key not in by_key:
+            by_key[key] = {
+                "board": b,
+                "grade": g,
+                "subject": s,
                 "chapter": chapter,
                 "source_file": source_file,
                 "chunk_count": 0,
@@ -94,7 +143,7 @@ def list_indexed_sources():
                 "page_max": page,
             }
 
-        entry = by_chapter[chapter]
+        entry = by_key[key]
         entry["chunk_count"] += 1
         if isinstance(page, int):
             if entry["page_min"] is None or page < entry["page_min"]:
@@ -102,5 +151,28 @@ def list_indexed_sources():
             if entry["page_max"] is None or page > entry["page_max"]:
                 entry["page_max"] = page
 
-    sources = sorted(by_chapter.values(), key=lambda s: s["chapter"])
+    sources = sorted(
+        by_key.values(), key=lambda s: (s["board"], s["grade"], s["subject"], s["chapter"])
+    )
     return sources
+
+
+def list_available_filters():
+    """
+    Returns the distinct boards, grades, and subjects currently indexed:
+    {"boards": [...], "grades": [...], "subjects": [...]}
+    Used to populate the UI dropdowns so students only ever pick
+    combinations that actually exist in the knowledge base.
+    """
+    collection = _get_collection()
+    if collection.count() == 0:
+        return {"boards": [], "grades": [], "subjects": []}
+
+    all_items = collection.get(include=["metadatas"])
+    metadatas = all_items.get("metadatas", [])
+
+    boards = sorted({m.get("board", "unknown") for m in metadatas})
+    grades = sorted({m.get("grade", "unknown") for m in metadatas})
+    subjects = sorted({m.get("subject", "unknown") for m in metadatas})
+
+    return {"boards": boards, "grades": grades, "subjects": subjects}

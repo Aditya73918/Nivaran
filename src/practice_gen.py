@@ -24,11 +24,13 @@ Rules:
 """
 
 
-def generate_practice(topic: str, num_questions: int = 3):
+def generate_practice(topic: str, num_questions: int = 3, board=None, grade=None, subject=None):
     """
     Returns a dict: {questions_text, sources}
+    Pass board/grade/subject to narrow retrieval to that slice of the
+    knowledge base, same as answer_doubt().
     """
-    chunks = retrieve(topic)
+    chunks = retrieve(topic, board=board, grade=grade, subject=subject)
     context = "\n\n---\n\n".join(
         f"[Source: {c['chapter']}, page {c['page']}]\n{c['text']}" for c in chunks
     ) or "No relevant textbook content found."

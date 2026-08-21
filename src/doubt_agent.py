@@ -44,22 +44,26 @@ def _format_context(chunks):
     return "\n\n---\n\n".join(parts)
 
 
-def answer_doubt(question: str, simpler: bool = False):
+def answer_doubt(question: str, simpler: bool = False, board=None, grade=None, subject=None):
     """
     Returns a dict: {answer, sources, retrieved_chunks}
     `simpler=True` triggers the re-explanation mode (call this when the
     student clicks "still confused"). Simpler explanations tend to run
     longer (more steps, an analogy, checking-in language), so they get a
     higher token budget to avoid being cut off mid-sentence.
+
+    Pass board/grade/subject to narrow retrieval to that slice of the
+    knowledge base (e.g. board="CBSE", grade="Class10", subject="Science").
+    Leave any of them as None to search across all values for that field.
     """
-    chunks = retrieve(question)
+    chunks = retrieve(question, board=board, grade=grade, subject=subject)
     context = _format_context(chunks)
 
     system_prompt = BASE_SYSTEM_PROMPT
-    max_tokens = 1600
+    max_tokens = 1000
     if simpler:
         system_prompt += SIMPLER_INSTRUCTION
-        max_tokens = 2500
+        max_tokens = 1800
 
     user_prompt = f"""Textbook excerpts:
 
@@ -71,7 +75,14 @@ Student's question: {question}
     answer_text = ask_llm(system_prompt, user_prompt, max_tokens=max_tokens)
 
     sources = [
-        {"chapter": c["chapter"], "page": c["page"]} for c in chunks
+        {
+            "board": c["board"],
+            "grade": c["grade"],
+            "subject": c["subject"],
+            "chapter": c["chapter"],
+            "page": c["page"],
+        }
+        for c in chunks
     ]
 
     return {

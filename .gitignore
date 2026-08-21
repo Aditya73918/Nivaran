@@ -1,0 +1,28 @@
+# Virtual environment
+venv/
+env/
+.venv/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Vector store (regenerated via `python -m src.ingest`, don't commit)
+data/processed/chroma_db/
+
+# Interaction logs (demo data, not source code)
+logs/*.jsonl
+
+# Secrets — never commit API keys
+.env
+*.env
+
+# OS/editor cruft
+.DS_Store
+.vscode/
+.idea/
+
+# Raw PDFs: NCERT textbooks are freely distributed for educational use,
+# so they're included in this repo for reproducibility. If you swap in
+# licensed/copyrighted content later, re-add an exclusion here.

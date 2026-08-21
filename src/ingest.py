@@ -1,10 +1,32 @@
 """
 One-time (or re-run-on-new-PDF) pipeline:
-    PDF files in data/raw_pdfs/
+    PDFs organized as data/raw_pdfs/<Board>/<Grade>/<Subject>/<chapter>.pdf
         -> extract text per page
         -> clean + chunk with overlap
         -> embed each chunk
-        -> upsert into local Chroma collection
+        -> upsert into ONE shared Chroma collection, tagged with
+           board/grade/subject/chapter/page metadata
+
+Folder convention (this drives the metadata automatically — no manual
+tagging needed per file):
+
+    data/raw_pdfs/
+    ├── CBSE/
+    │   ├── Class10/
+    │   │   ├── Science/
+    │   │   │   ├── ch06_life_processes.pdf
+    │   │   │   └── ch10_light.pdf
+    │   │   └── Math/
+    │   │       └── ch01_real_numbers.pdf
+    │   └── Class9/
+    │       └── Science/...
+    └── ICSE/
+        └── Class10/
+            └── Physics/...
+
+The filename (minus extension) becomes the "chapter" label, e.g.
+"ch06_life_processes". Rename files to something readable — it shows up
+directly in citations and the "available chapters" sidebar panel.
 
 Run directly:  python -m src.ingest
 """
@@ -17,6 +39,28 @@ from pypdf import PdfReader
 from sentence_transformers import SentenceTransformer
 
 from src import config
+
+
+def find_pdfs_with_metadata():
+    """
+    Walk RAW_PDF_DIR expecting the <Board>/<Grade>/<Subject>/*.pdf layout.
+    Yields (pdf_path, board, grade, subject) for every PDF found.
+    Skips (with a warning) any PDF that isn't exactly 3 folders deep, so a
+    misplaced file doesn't silently get wrong or missing metadata.
+    """
+    for pdf_path in sorted(config.RAW_PDF_DIR.rglob("*.pdf")):
+        rel = pdf_path.relative_to(config.RAW_PDF_DIR)
+        parts = rel.parts  # e.g. ("CBSE", "Class10", "Science", "ch06_....pdf")
+
+        if len(parts) != 4:
+            print(
+                f"  Skipping {rel} — expected <Board>/<Grade>/<Subject>/file.pdf "
+                f"(found {len(parts) - 1} folder level(s) instead of 3)."
+            )
+            continue
+
+        board, grade, subject, _filename = parts
+        yield pdf_path, board, grade, subject
 
 
 def extract_pages(pdf_path):
@@ -57,10 +101,14 @@ def chunk_text(text: str, chunk_size: int, overlap: int):
 def build_index():
     config.PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     config.CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+    config.RAW_PDF_DIR.mkdir(parents=True, exist_ok=True)
 
-    pdf_files = sorted(config.RAW_PDF_DIR.glob("*.pdf"))
-    if not pdf_files:
-        print(f"No PDFs found in {config.RAW_PDF_DIR}. Add NCERT chapter PDFs and re-run.")
+    pdf_entries = list(find_pdfs_with_metadata())
+    if not pdf_entries:
+        print(
+            f"No PDFs found under {config.RAW_PDF_DIR} in the expected "
+            f"<Board>/<Grade>/<Subject>/file.pdf layout. Add some and re-run."
+        )
         return
 
     print(f"Loading embedding model: {config.EMBEDDING_MODEL} ...")
@@ -71,9 +119,9 @@ def build_index():
 
     total_chunks = 0
 
-    for pdf_path in pdf_files:
-        print(f"\nProcessing {pdf_path.name} ...")
-        chapter_name = pdf_path.stem  # use filename as chapter label; rename files meaningfully
+    for pdf_path, board, grade, subject in pdf_entries:
+        chapter_name = pdf_path.stem  # filename (no extension) -> chapter label
+        print(f"\nProcessing {board}/{grade}/{subject}/{pdf_path.name} ...")
 
         ids, docs, metadatas = [], [], []
 
@@ -96,6 +144,9 @@ def build_index():
                 docs.append(chunk)
                 metadatas.append(
                     {
+                        "board": board,
+                        "grade": grade,
+                        "subject": subject,
                         "chapter": chapter_name,
                         "page": page_num,
                         "source_file": pdf_path.name,
