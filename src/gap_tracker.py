@@ -137,43 +137,85 @@ def get_flagged_questions(student_id: str):
     return flagged
 
 
+def log_practice_attempt(
+    student_id: str,
+    topic: str,
+    question: str,
+    student_answer: str,
+    score: int,
+    is_correct: bool,
+    feedback: str,
+):
+    """
+    Append an evaluation record for an interactive practice attempt.
+    """
+    _ensure_log_file()
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "student_id": student_id,
+        "topic": topic,
+        "question": question,
+        "student_answer": student_answer,
+        "score": score,
+        "is_correct": is_correct,
+        "feedback": feedback,
+        "event": "practice_attempt",
+    }
+    with open(config.INTERACTIONS_LOG, "a") as f:
+        f.write(json.dumps(record) + "\n")
+
+    # If the student achieves high mastery (>= 80%), auto-resolve the gap
+    if score >= 80 and topic:
+        mark_topic_resolved(student_id, topic)
+
+
+def get_student_practice_history(student_id: str):
+    """
+    Returns list of practice attempts for this student.
+    """
+    records = [r for r in load_all_interactions() if r["student_id"] == student_id]
+    attempts = [r for r in records if r.get("event") == "practice_attempt"]
+    attempts.sort(key=lambda r: r["timestamp"], reverse=True)
+    return attempts
+
+
 def compute_gaps_for_student(student_id: str):
     """
-    Returns list of dicts: [{topic, count, needed_simpler_count}, ...]
+    Returns list of dicts: [{topic, count, needed_simpler_count, avg_practice_score}, ...]
     for topics that meet or exceed GAP_THRESHOLD, sorted by count desc.
-
-    Resolving a topic (via mark_topic_resolved) resets its counter: only
-    doubts logged AFTER the most recent resolution count toward re-flagging
-    it. This means a resolved topic has to build back up to the threshold
-    again before reappearing, rather than being re-flagged by a single
-    leftover doubt from before it was marked understood.
     """
     records = [r for r in load_all_interactions() if r["student_id"] == student_id]
     records.sort(key=lambda r: r["timestamp"])
 
-    # last_resolved_time[topic] = timestamp of the most recent resolution seen so far.
     last_resolved_time = {}
-    topic_counts = defaultdict(lambda: {"count": 0, "needed_simpler_count": 0})
+    topic_counts = defaultdict(lambda: {"count": 0, "needed_simpler_count": 0, "practice_scores": []})
 
     for r in records:
         topic = r.get("topic")
         event = r.get("event", "doubt")
         if event == "resolved":
             last_resolved_time[topic] = r["timestamp"]
-            # Reset counters — only doubts after this point should count again.
-            topic_counts[topic] = {"count": 0, "needed_simpler_count": 0}
+            topic_counts[topic] = {"count": 0, "needed_simpler_count": 0, "practice_scores": []}
         elif event == "doubt":
             topic_counts[topic]["count"] += 1
             if r.get("needed_simpler"):
                 topic_counts[topic]["needed_simpler_count"] += 1
-        # "flagged" / "unflagged" events are handled separately by
-        # get_flagged_questions() and shouldn't affect auto-detected gap counts.
+        elif event == "practice_attempt":
+            topic_counts[topic]["practice_scores"].append(r.get("score", 0))
 
-    gaps = [
-        {"topic": topic, **stats}
-        for topic, stats in topic_counts.items()
-        if stats["count"] >= config.GAP_THRESHOLD or stats["needed_simpler_count"] >= 1
-    ]
+    gaps = []
+    for topic, stats in topic_counts.items():
+        if not topic:
+            continue
+        if stats["count"] >= config.GAP_THRESHOLD or stats["needed_simpler_count"] >= 1 or (stats["practice_scores"] and sum(stats["practice_scores"])/len(stats["practice_scores"]) < 60):
+            avg_score = (sum(stats["practice_scores"]) / len(stats["practice_scores"])) if stats["practice_scores"] else None
+            gaps.append({
+                "topic": topic,
+                "count": stats["count"],
+                "needed_simpler_count": stats["needed_simpler_count"],
+                "avg_practice_score": avg_score
+            })
+
     gaps.sort(key=lambda g: g["count"], reverse=True)
     return gaps
 
@@ -181,7 +223,7 @@ def compute_gaps_for_student(student_id: str):
 def compute_teacher_dashboard():
     """
     Returns list of dicts, one per student, for the teacher-facing view:
-    [{student_id, total_questions, flagged_topics, last_active}, ...]
+    [{student_id, total_questions, flagged_topics, total_practice_attempts, last_active}, ...]
     """
     records = load_all_interactions()
     by_student = defaultdict(list)
@@ -192,16 +234,19 @@ def compute_teacher_dashboard():
     for student_id, recs in by_student.items():
         gaps = compute_gaps_for_student(student_id)
         doubt_recs = [r for r in recs if r.get("event", "doubt") == "doubt"]
+        practice_recs = [r for r in recs if r.get("event") == "practice_attempt"]
         last_active = max(r["timestamp"] for r in recs) if recs else None
         dashboard.append(
             {
                 "student_id": student_id,
                 "total_questions": len(doubt_recs),
+                "total_practice_attempts": len(practice_recs),
                 "flagged_topics": [g["topic"] for g in gaps],
                 "last_active": last_active,
             }
         )
 
-    # Students with more flagged topics surface first — that's the point of the view.
+    # Students with more flagged topics surface first
     dashboard.sort(key=lambda d: len(d["flagged_topics"]), reverse=True)
     return dashboard
+

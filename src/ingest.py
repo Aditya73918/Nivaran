@@ -173,5 +173,64 @@ def build_index():
     print(f"Collection '{config.COLLECTION_NAME}' now has {collection.count()} chunks total.")
 
 
+def ingest_single_pdf(pdf_path, board: str, grade: str, subject: str) -> int:
+    """
+    Ingest a single PDF directly into ChromaDB. Useful for on-demand teacher/student uploads.
+    Returns the number of chunks indexed.
+    """
+    pdf_path = Path(pdf_path)
+    if not pdf_path.exists():
+        raise FileNotFoundError(f"PDF not found: {pdf_path}")
+
+    config.PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+    config.CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+
+    embedder = SentenceTransformer(config.EMBEDDING_MODEL)
+    client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
+    collection = client.get_or_create_collection(name=config.COLLECTION_NAME)
+
+    chapter_name = pdf_path.stem
+    ids, docs, metadatas = [], [], []
+
+    for page_num, raw_text in extract_pages(pdf_path):
+        cleaned = clean_text(raw_text)
+        if not cleaned:
+            continue
+        chunks = chunk_text(
+            cleaned,
+            chunk_size=config.CHUNK_SIZE_TOKENS,
+            overlap=config.CHUNK_OVERLAP_TOKENS,
+        )
+        for chunk in chunks:
+            if len(chunk.strip()) < 30:
+                continue
+            chunk_id = str(uuid.uuid4())
+            ids.append(chunk_id)
+            docs.append(chunk)
+            metadatas.append(
+                {
+                    "board": board,
+                    "grade": grade,
+                    "subject": subject,
+                    "chapter": chapter_name,
+                    "page": page_num,
+                    "source_file": pdf_path.name,
+                }
+            )
+
+    if not docs:
+        return 0
+
+    embeddings = embedder.encode(docs, show_progress_bar=False).tolist()
+    collection.upsert(
+        ids=ids,
+        documents=docs,
+        metadatas=metadatas,
+        embeddings=embeddings,
+    )
+    return len(docs)
+
+
 if __name__ == "__main__":
     build_index()
+
