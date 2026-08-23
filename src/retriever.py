@@ -11,23 +11,43 @@ from sentence_transformers import SentenceTransformer
 
 from src import config
 
-_embedder = None
-_collection = None
+try:
+    import streamlit as st
+
+    @st.cache_resource(show_spinner=False)
+    def _get_cached_client():
+        return chromadb.PersistentClient(path=str(config.CHROMA_DIR))
+
+    @st.cache_resource(show_spinner=False)
+    def _get_cached_embedder():
+        return SentenceTransformer(config.EMBEDDING_MODEL)
+
+except Exception:
+    _raw_client = None
+    _raw_embedder = None
+
+    def _get_cached_client():
+        global _raw_client
+        if _raw_client is None:
+            _raw_client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
+        return _raw_client
+
+    def _get_cached_embedder():
+        global _raw_embedder
+        if _raw_embedder is None:
+            _raw_embedder = SentenceTransformer(config.EMBEDDING_MODEL)
+        return _raw_embedder
 
 
 def _get_embedder():
-    global _embedder
-    if _embedder is None:
-        _embedder = SentenceTransformer(config.EMBEDDING_MODEL)
-    return _embedder
+    return _get_cached_embedder()
 
 
 def _get_collection():
-    global _collection
-    if _collection is None:
-        client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
-        _collection = client.get_or_create_collection(name=config.COLLECTION_NAME)
-    return _collection
+    client = _get_cached_client()
+    return client.get_or_create_collection(name=config.COLLECTION_NAME)
+
+
 
 
 def _build_where_filter(board=None, grade=None, subject=None):
@@ -51,17 +71,12 @@ def _build_where_filter(board=None, grade=None, subject=None):
     return {"$and": conditions}
 
 
-def retrieve(query: str, top_k: int = None, board=None, grade=None, subject=None):
+def retrieve(query: str, top_k: int = None, k: int = None, board=None, grade=None, subject=None):
     """
     Return a list of dicts: [{text, board, grade, subject, chapter, page,
     source_file, distance}, ...] sorted by relevance (closest first).
-
-    Pass board/grade/subject to narrow the search to that slice of the
-    knowledge base — important once the index covers multiple boards and
-    subjects, so a Class 6 Science question can't retrieve a Class 12
-    Physics chunk just because the wording happens to be similar.
     """
-    top_k = top_k or config.TOP_K
+    top_k = k or top_k or config.TOP_K
     embedder = _get_embedder()
     collection = _get_collection()
 

@@ -44,23 +44,47 @@ def _format_context(chunks):
     return "\n\n---\n\n".join(parts)
 
 
-def answer_doubt(question: str, simpler: bool = False, board=None, grade=None, subject=None):
+def _get_language_instruction(language: str) -> str:
+    if language == "Hindi":
+        return "\n- Explain entirely in clean, student-friendly Hindi (हिन्दी). Keep technical scientific terms clear, providing their English equivalent in parentheses if helpful.\n"
+    elif language == "Hinglish":
+        return "\n- Explain in conversational Hinglish (Hindi written in Roman script mixed naturally with English), making it extremely natural and relatable for an Indian student.\n"
+    elif language == "Simple English":
+        return "\n- Explain in very simple, beginner-friendly English with short sentences and easy vocabulary.\n"
+    return "\n- Explain in clear, natural English appropriate for a school student.\n"
+
+
+def _get_style_instruction(style: str) -> str:
+    if style == "Step-by-Step":
+        return "\n- Structure your entire answer into clear, numbered step-by-step points.\n"
+    elif style == "Real-World Analogy":
+        return "\n- Start with a vivid, relatable real-world analogy before breaking down the theoretical concept.\n"
+    return ""
+
+
+def answer_doubt(
+    question: str,
+    simpler: bool = False,
+    language: str = "English",
+    style: str = "Standard",
+    board=None,
+    grade=None,
+    subject=None,
+):
     """
     Returns a dict: {answer, sources, retrieved_chunks}
-    `simpler=True` triggers the re-explanation mode (call this when the
-    student clicks "still confused"). Simpler explanations tend to run
-    longer (more steps, an analogy, checking-in language), so they get a
-    higher token budget to avoid being cut off mid-sentence.
-
-    Pass board/grade/subject to narrow retrieval to that slice of the
-    knowledge base (e.g. board="CBSE", grade="Class10", subject="Science").
-    Leave any of them as None to search across all values for that field.
+    `simpler=True` triggers the re-explanation mode.
+    `language`: "English", "Hindi", "Hinglish", "Simple English"
+    `style`: "Standard", "Step-by-Step", "Real-World Analogy"
     """
     chunks = retrieve(question, board=board, grade=grade, subject=subject)
     context = _format_context(chunks)
 
     system_prompt = BASE_SYSTEM_PROMPT
-    max_tokens = 1000
+    system_prompt += _get_language_instruction(language)
+    system_prompt += _get_style_instruction(style)
+
+    max_tokens = 1200
     if simpler:
         system_prompt += SIMPLER_INSTRUCTION
         max_tokens = 1800
@@ -90,3 +114,4 @@ Student's question: {question}
         "sources": sources,
         "retrieved_chunks": chunks,
     }
+
